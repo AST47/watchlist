@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch List</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0F1115;--panel:#181B21;--ink:#F2EFE8;--muted:#A9A59B;--soft:#B5B1A7;--line:#2a2d34;--accent:#E8A33D;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'Inter',system-ui,sans-serif}
+body.locked{overflow:hidden}
+.wrap{padding:clamp(20px,4vw,48px);max-width:1600px;margin:0 auto}
+h1{margin:0;font-size:40px;font-weight:700}
+.count{margin:8px 0 0;color:var(--muted);font-size:16px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-top:28px;border-bottom:1px solid var(--line)}
+.tab{min-height:44px;padding:0 16px;background:transparent;border:0;border-bottom:3px solid transparent;color:var(--muted);font:600 15px inherit;font-family:inherit;cursor:pointer}
+.tab[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.tab:hover{color:var(--ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px;margin-top:32px}
+.card{padding:0;border:0;background:transparent;border-radius:6px;cursor:pointer;display:block;width:100%}
+.card:hover .poster,.card:hover .ph{filter:brightness(1.12)}
+.poster,.ph{display:block;width:100%;aspect-ratio:2/3;border-radius:6px;object-fit:cover}
+.ph{padding:12px;display:flex;align-items:flex-end;text-align:left;color:#fff;font-weight:600;font-size:15px;line-height:1.25}
+.msg{margin-top:48px;color:var(--muted);font-size:16px}
+dialog{padding:0;border:0;background:transparent;color:var(--ink);width:min(960px,calc(100% - 32px));max-width:none;max-height:none;overflow:visible}
+dialog::backdrop{background:rgba(8,9,12,.8)}
+.panel{position:relative;background:var(--panel);border-radius:14px;overflow:hidden;max-height:calc(100vh - 32px);overflow-y:auto}
+.hero{position:relative;height:220px;background:#222}
+.hero img,.hero .ph{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border-radius:0}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,rgba(24,27,33,0) 40%,var(--panel))}
+.close{position:absolute;top:16px;right:16px;z-index:2;min-height:44px;padding:0 18px;border-radius:22px;background:rgba(15,17,21,.7);color:var(--ink);border:1px solid #4a4d55;font:600 15px inherit;font-family:inherit;cursor:pointer}
+.body{display:flex;gap:36px;padding:0 40px 40px}
+.pos{position:relative;z-index:1;width:230px;flex:none;margin-top:-110px}
+.pos .poster,.pos .ph{box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:22px;padding:20px}
+.info{flex:1;min-width:0;margin-top:8px}
+.title{margin:0;font-size:52px;line-height:1.05;font-weight:700;overflow-wrap:anywhere}
+.logo{display:block;max-width:100%;max-height:96px;margin-bottom:6px}
+.meta{margin:10px 0 0;color:var(--soft);font-size:17px}
+.chips{margin:18px 0 0;display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:6px 14px;border:1px solid #4a4d55;border-radius:16px;font-size:14px;font-weight:600}
+.seasons{margin-top:24px;border-top:1px solid var(--line)}
+.season{display:flex;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--line);font-size:16px}
+.season span:last-child{color:var(--soft)}
+.btn{display:inline-flex;align-items:center;margin-top:28px;min-height:48px;padding:0 24px;border-radius:24px;background:var(--accent);color:#0F1115;font-weight:600;font-size:16px;text-decoration:none}
+@media (max-width:640px){
+ .body{flex-direction:column;gap:16px;padding:0 20px 24px}
+ .pos{width:150px;margin-top:-80px}
+ .title{font-size:36px}
+ .hero{height:160px}
+ .grid{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px}
+}
+</style>
+</head>
+<body>
+<main class="wrap">
+<h1>Watch List</h1>
+<p class="count" id="count"></p>
+<nav class="tabs" id="tabs" aria-label="Filters"></nav>
+<div class="grid" id="grid"></div>
+<p class="msg" id="msg" hidden></p>
+</main>
+<dialog id="detail" aria-label="Title details"></dialog>
+<script>
+const IMG = 'https://image.tmdb.org/t/p/';
+const BASE_TABS = ['All', 'Movies', 'Series', 'Ended'];
+const state = { items: [], tab: 'All' };
+const $ = (id) => document.getElementById(id);
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid) el.append(kid);
+  return el;
+}
+
+function hue(s) {
+  let n = 0;
+  for (const c of s) n = (n * 31 + c.charCodeAt(0)) % 360;
+  return n;
+}
+
+function placeholder(name) {
+  const x = hue(name);
+  const el = h('div', { class: 'ph', text: name });
+  el.style.background = `linear-gradient(160deg,hsl(${x} 38% 34%),hsl(${x} 45% 16%))`;
+  return el;
+}
+
+function posterEl(item, size) {
+  const path = item.tmdb && item.tmdb.poster;
+  if (!path) return placeholder(item.name);
+  const img = h('img', { class: 'poster', src: IMG + size + path, alt: item.name, loading: 'lazy' });
+  img.addEventListener('error', () => img.replaceWith(placeholder(item.name)));
+  return img;
+}
+
+function matches(item) {
+  switch (state.tab) {
+    case 'All': return true;
+    case 'Movies': return item.category === 'Movies';
+    case 'Series': return item.category === 'Series';
+    case 'Ended': return item.ended;
+    default: return item.tags.includes(state.tab);
+  }
+}
+
+function renderTabs() {
+  const tags = [...new Set(state.items.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b));
+  const nav = $('tabs');
+  nav.replaceChildren(...[...BASE_TABS, ...tags].map((t) => {
+    const b = h('button', { class: 'tab', type: 'button', 'aria-pressed': String(t === state.tab), text: t });
+    b.addEventListener('click', () => { state.tab = t; renderTabs(); renderGrid(); });
+    return b;
+  }));
+}
+
+function renderGrid() {
+  const list = state.items.filter(matches);
+  $('count').textContent = `${list.length} ${list.length === 1 ? 'title' : 'titles'}`;
+  $('grid').replaceChildren(...list.map((item) => {
+    const b = h('button', { class: 'card', type: 'button', 'aria-label': item.name }, posterEl(item, 'w342'));
+    b.addEventListener('click', () => openDetail(item));
+    return b;
+  }));
+}
+
+function seasonCount(item) {
+  if (item.category !== 'Series') return null;
+  return (item.tmdb && item.tmdb.numberOfSeasons) || item.seasons || null;
+}
+
+function openDetail(item) {
+  const t = item.tmdb || {};
+  const hero = h('div', { class: 'hero' });
+  if (t.backdrop) {
+    const img = h('img', { src: IMG + 'w1280' + t.backdrop, alt: '' });
+    img.addEventListener('error', () => img.remove());
+    hero.append(img);
+  } else hero.append(placeholder(''));
+
+  const n = seasonCount(item);
+  const meta = [item.year, item.language, n ? `${n} ${n === 1 ? 'season' : 'seasons'}` : null].filter(Boolean).join(' · ');
+  const chips = [item.category === 'Movies' ? 'Movie' : item.category, ...item.tags, item.ended ? 'Ended' : null, item.animation ? 'Animation' : null]
+    .filter(Boolean).map((c) => h('span', { class: 'chip', text: c }));
+
+  const title = h('h2', { class: 'title', text: item.name });
+  const seasons = (t.seasonList || []).map((s) =>
+    h('div', { class: 'season' },
+      h('span', { text: `Season ${s.number}` }),
+      h('span', { text: [`${s.episodes} episodes`, s.year].filter(Boolean).join(' · ') })));
+
+  const href = t.imdb ? `https://www.imdb.com/title/${t.imdb}/` : item.url;
+  const link = href ? h('a', { class: 'btn', href, target: '_blank', rel: 'noopener', text: t.imdb ? 'Open on IMDb' : 'Open link' }) : null;
+
+  const close = h('button', { class: 'close', type: 'button', text: 'Close' });
+  close.addEventListener('click', () => $('detail').close());
+
+  $('detail').replaceChildren(h('div', { class: 'panel' },
+    hero, close,
+    h('div', { class: 'body' },
+      h('div', { class: 'pos' }, posterEl(item, 'w500')),
+      h('div', { class: 'info' },
+        title,
+        meta ? h('p', { class: 'meta', text: meta }) : null,
+        chips.length ? h('div', { class: 'chips' }, chips) : null,
+        seasons.length ? h('div', { class: 'seasons' }, seasons) : null,
+        link))));
+  $('detail').showModal();
+  document.body.classList.add('locked');
+}
+
+$('detail').addEventListener('click', (e) => { if (e.target === $('detail')) $('detail').close(); });
+$('detail').addEventListener('close', () => document.body.classList.remove('locked'));
+
+fetch('data.json', { cache: 'no-cache' })
+  .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then((data) => { state.items = data.items; renderTabs(); renderGrid(); })
+  .catch(() => { const m = $('msg'); m.hidden = false; m.textContent = 'Could not load data.json. Run the "Sync and deploy" workflow once.'; });
+</script>
+</body>
+</html>
