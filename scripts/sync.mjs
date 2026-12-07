@@ -71,6 +71,9 @@ async function getJson(url, tries = 3) {
   throw new Error(`rate limited ${url.split('?')[0]}`);
 }
 
+// Amazon poster URLs carry resize modifiers; dropping them gives the full-size image.
+const fullSize = (u) => (u && u.includes('media-amazon.com') ? u.replace(/\._V1_.*\.(jpg|png)$/i, '._V1_.$1') : u);
+
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const yearOf = (d) => (d ? Number(String(d).slice(0, 4)) : null);
 
@@ -91,7 +94,17 @@ async function viaTvmaze(item, ov) {
   }
   const show = await tvm(`/shows/${id}?embed=seasons`);
   if (!show) return null;
-  const seasonList = (show._embedded?.seasons || []).map((s) => ({
+  const rawSeasons = [...(show._embedded?.seasons || [])].sort((a, b) => a.number - b.number);
+  let poster = show.image?.original || show.image?.medium || null;
+  if (ov.posterSeason) {
+    // Anthology shows: use a specific season's poster ("latest" or a season number).
+    const withImg = rawSeasons.filter((x) => x.image?.original || x.image?.medium);
+    const pick = ov.posterSeason === 'latest'
+      ? withImg[withImg.length - 1]
+      : withImg.find((x) => x.number === Number(ov.posterSeason));
+    if (pick) poster = pick.image.original || pick.image.medium;
+  }
+  const seasonList = rawSeasons.map((s) => ({
     number: s.number,
     episodes: s.episodeOrder ?? null,
     year: yearOf(s.premiereDate),
@@ -99,7 +112,8 @@ async function viaTvmaze(item, ov) {
   return {
     source: 'tvmaze',
     id: show.id,
-    poster: show.image?.original || show.image?.medium || null,
+    poster,
+    posterLarge: poster,
     backdrop: null,
     imdb: show.externals?.imdb || null,
     numberOfSeasons: seasonList.length || null,
@@ -121,6 +135,7 @@ async function viaOmdb(item, ov) {
     source: 'omdb',
     id: d.imdbID,
     poster: d.Poster && d.Poster !== 'N/A' ? d.Poster : null,
+    posterLarge: d.Poster && d.Poster !== 'N/A' ? fullSize(d.Poster) : null,
     backdrop: null,
     imdb: d.imdbID,
     numberOfSeasons: type === 'series' && total > 0 ? total : null,
