@@ -77,6 +77,7 @@ const yearOf = (d) => (d ? Number(String(d).slice(0, 4)) : null);
 async function viaTvmaze(item, ov) {
   const tvm = (p) => getJson(`https://api.tvmaze.com${p}`);
   let id = ov.tvmaze;
+  if (!id && ov.imdb) id = (await tvm(`/lookup/shows?imdb=${ov.imdb}`))?.id;
   if (!id) {
     const list = (await tvm(`/search/shows?q=${encodeURIComponent(item.name)}`)) || [];
     const sameName = list.filter((r) => norm(r.show.name) === norm(item.name));
@@ -128,8 +129,9 @@ async function viaOmdb(item, ov) {
 }
 
 async function enrich(item, overrides) {
-  const ov = overrides[item.name] || {};
-  if (ov.imdb) return viaOmdb(item, ov);
+  const ov = { ...(overrides[item.name] || {}) };
+  // The IMDb link saved in Notion is the most reliable way to identify a title.
+  ov.imdb ||= item.url?.match(/imdb\.com\/title\/(tt\d+)/)?.[1];
   if (item.category === 'Movies') return viaOmdb(item, ov);
   return (await viaTvmaze(item, ov)) || (await viaOmdb(item, ov));
 }
