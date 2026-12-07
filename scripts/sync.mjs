@@ -1,18 +1,21 @@
-// Reads the Notion "Watch List" database, enriches each title from TMDB, writes data.json.
-// Usage: node scripts/sync.mjs [output-path]   (env: NOTION_TOKEN, TMDB_API_KEY, optional NOTION_DATABASE_ID)
+// Reads the Notion "Watch List" database and enriches each title:
+//   series  -> TVmaze (no key needed), falling back to OMDb
+//   movies  -> OMDb (free key, env OMDB_API_KEY)
+// Writes data.json.   Usage: node scripts/sync.mjs [output-path]
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const NOTION_TOKEN = process.env.NOTION_TOKEN;
-const TMDB_KEY = process.env.TMDB_API_KEY;
+const OMDB_KEY = process.env.OMDB_API_KEY;
 const DB_ID = process.env.NOTION_DATABASE_ID || '883d4f76927f40b7ba3f18cf43c52d50';
 const OUT = process.argv[2] || 'data.json';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (!NOTION_TOKEN) {
   console.error('NOTION_TOKEN is missing.');
   process.exit(1);
 }
-if (!TMDB_KEY) console.warn('TMDB_API_KEY is missing: posters and extra details will be skipped.');
+if (!OMDB_KEY) console.warn('OMDB_API_KEY is missing: movies will have no poster.');
 
 async function notionPages() {
   const out = [];
@@ -53,63 +56,82 @@ function toItem(page) {
   };
 }
 
-async function tmdb(path, params = {}) {
-  const qs = new URLSearchParams({ api_key: TMDB_KEY, ...params });
-  const res = await fetch(`https://api.themoviedb.org/3${path}?${qs}`);
-  if (!res.ok) throw new Error(`TMDB ${res.status} ${path}`);
-  return res.json();
+// GET json; null on 404; retries on 429. Error messages never include the query string (keys).
+async function getJson(url, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    const res = await fetch(url);
+    if (res.status === 429) {
+      await sleep(1500);
+      continue;
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${res.status} ${url.split('?')[0]}`);
+    return res.json();
+  }
+  throw new Error(`rate limited ${url.split('?')[0]}`);
 }
 
-async function findOnTmdb(item, overrides) {
-  const type = item.category === 'Movies' ? 'movie' : 'tv';
-  const forced = overrides[item.name];
-  if (forced) return { type: forced.type || type, id: forced.id };
-  const yearKey = type === 'movie' ? 'year' : 'first_air_date_year';
-  const search = async (withYear) =>
-    (await tmdb(`/search/${type}`, {
-      query: item.name,
-      include_adult: 'false',
-      ...(withYear && item.year ? { [yearKey]: String(item.year) } : {}),
-    })).results || [];
-  let results = await search(true);
-  if (!results.length && item.year) results = await search(false);
-  if (!results.length) return null;
-  const want = item.name.toLowerCase();
-  const exact = results.find((r) => (r.title || r.name || '').toLowerCase() === want);
-  return { type, id: (exact || results[0]).id };
+const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const yearOf = (d) => (d ? Number(String(d).slice(0, 4)) : null);
+
+async function viaTvmaze(item, ov) {
+  const tvm = (p) => getJson(`https://api.tvmaze.com${p}`);
+  let id = ov.tvmaze;
+  if (!id) {
+    const list = (await tvm(`/search/shows?q=${encodeURIComponent(item.name)}`)) || [];
+    const sameName = list.filter((r) => norm(r.show.name) === norm(item.name));
+    const pool = sameName.length ? sameName : list;
+    const byYear = item.year
+      ? pool.find((r) => yearOf(r.show.premiered) && Math.abs(yearOf(r.show.premiered) - item.year) <= 1)
+      : null;
+    // Without a name or year match we'd rather have no poster than a wrong one.
+    if (!byYear && !sameName.length) return null;
+    id = (byYear || pool[0]).show.id;
+  }
+  const show = await tvm(`/shows/${id}?embed=seasons`);
+  if (!show) return null;
+  const seasonList = (show._embedded?.seasons || []).map((s) => ({
+    number: s.number,
+    episodes: s.episodeOrder ?? null,
+    year: yearOf(s.premiereDate),
+  }));
+  return {
+    source: 'tvmaze',
+    id: show.id,
+    poster: show.image?.original || show.image?.medium || null,
+    backdrop: null,
+    imdb: show.externals?.imdb || null,
+    numberOfSeasons: seasonList.length || null,
+    seasonList,
+  };
+}
+
+async function viaOmdb(item, ov) {
+  if (!OMDB_KEY) return null;
+  const type = item.category === 'Movies' ? 'movie' : 'series';
+  const q = (extra) => getJson(`https://www.omdbapi.com/?${new URLSearchParams({ apikey: OMDB_KEY, ...extra })}`);
+  let d = ov.imdb
+    ? await q({ i: ov.imdb })
+    : await q({ t: item.name, type, ...(item.year ? { y: String(item.year) } : {}) });
+  if ((!d || d.Response === 'False') && !ov.imdb && item.year) d = await q({ t: item.name, type });
+  if (!d || d.Response === 'False') return null;
+  const total = Number(d.totalSeasons);
+  return {
+    source: 'omdb',
+    id: d.imdbID,
+    poster: d.Poster && d.Poster !== 'N/A' ? d.Poster : null,
+    backdrop: null,
+    imdb: d.imdbID,
+    numberOfSeasons: type === 'series' && total > 0 ? total : null,
+    seasonList: [],
+  };
 }
 
 async function enrich(item, overrides) {
-  const hit = await findOnTmdb(item, overrides);
-  if (!hit) {
-    console.warn(`No TMDB match: ${item.name}`);
-    return null;
-  }
-  const d = await tmdb(`/${hit.type}/${hit.id}`, {
-    append_to_response: hit.type === 'tv' ? 'external_ids,images' : 'images',
-    include_image_language: 'en,null',
-  });
-  const imdb = hit.type === 'tv' ? d.external_ids?.imdb_id : d.imdb_id;
-  const logo = (d.images?.logos || [])[0]?.file_path || null;
-  const seasons = hit.type === 'tv'
-    ? (d.seasons || [])
-        .filter((s) => s.season_number > 0)
-        .map((s) => ({
-          number: s.season_number,
-          episodes: s.episode_count,
-          year: s.air_date ? Number(s.air_date.slice(0, 4)) : null,
-        }))
-    : [];
-  return {
-    id: hit.id,
-    type: hit.type,
-    poster: d.poster_path || null,
-    backdrop: d.backdrop_path || null,
-    logo,
-    imdb: imdb || null,
-    numberOfSeasons: hit.type === 'tv' ? d.number_of_seasons ?? null : null,
-    seasonList: seasons,
-  };
+  const ov = overrides[item.name] || {};
+  if (ov.imdb) return viaOmdb(item, ov);
+  if (item.category === 'Movies') return viaOmdb(item, ov);
+  return (await viaTvmaze(item, ov)) || (await viaOmdb(item, ov));
 }
 
 async function main() {
@@ -121,19 +143,15 @@ async function main() {
   const items = (await notionPages()).map(toItem).filter((i) => i.name);
   console.log(`Notion: ${items.length} titles`);
 
-  if (TMDB_KEY) {
-    for (let i = 0; i < items.length; i += 5) {
-      await Promise.all(
-        items.slice(i, i + 5).map(async (item) => {
-          try {
-            item.tmdb = await enrich(item, overrides);
-          } catch (e) {
-            console.warn(`TMDB failed for ${item.name}: ${e.message}`);
-            item.tmdb = null;
-          }
-        }),
-      );
+  for (const item of items) {
+    try {
+      item.meta = await enrich(item, overrides);
+      if (!item.meta) console.warn(`No match: ${item.name}`);
+    } catch (e) {
+      console.warn(`Lookup failed for ${item.name}: ${e.message}`);
+      item.meta = null;
     }
+    if (item.category !== 'Movies') await sleep(1000); // TVmaze allows ~20 calls / 10 s
   }
 
   items.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
