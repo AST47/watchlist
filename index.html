@@ -29,6 +29,8 @@ dialog::backdrop{background:rgba(8,9,12,.8)}
 .panel{position:relative;background:var(--panel);border-radius:14px;overflow:hidden;max-height:calc(100vh - 32px);overflow-y:auto}
 .hero{position:relative;height:220px;background:#222}
 .hero img,.hero .ph{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border-radius:0}
+.hero img.blur{filter:blur(28px) brightness(.55);transform:scale(1.4)}
+.hero{overflow:hidden}
 .hero::after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,rgba(24,27,33,0) 40%,var(--panel))}
 .close{position:absolute;top:16px;right:16px;z-index:2;min-height:44px;padding:0 18px;border-radius:22px;background:rgba(15,17,21,.7);color:var(--ink);border:1px solid #4a4d55;font:600 15px inherit;font-family:inherit;cursor:pointer}
 .body{display:flex;gap:36px;padding:0 40px 40px}
@@ -63,7 +65,6 @@ dialog::backdrop{background:rgba(8,9,12,.8)}
 </main>
 <dialog id="detail" aria-label="Title details"></dialog>
 <script>
-const IMG = 'https://image.tmdb.org/t/p/';
 const BASE_TABS = ['All', 'Movies', 'Series', 'Ended'];
 const state = { items: [], tab: 'All' };
 const $ = (id) => document.getElementById(id);
@@ -92,10 +93,10 @@ function placeholder(name) {
   return el;
 }
 
-function posterEl(item, size) {
-  const path = item.tmdb && item.tmdb.poster;
-  if (!path) return placeholder(item.name);
-  const img = h('img', { class: 'poster', src: IMG + size + path, alt: item.name, loading: 'lazy' });
+function posterEl(item) {
+  const url = item.meta && item.meta.poster;
+  if (!url) return placeholder(item.name);
+  const img = h('img', { class: 'poster', src: url, alt: item.name, loading: 'lazy', referrerpolicy: 'no-referrer' });
   img.addEventListener('error', () => img.replaceWith(placeholder(item.name)));
   return img;
 }
@@ -124,7 +125,7 @@ function renderGrid() {
   const list = state.items.filter(matches);
   $('count').textContent = `${list.length} ${list.length === 1 ? 'title' : 'titles'}`;
   $('grid').replaceChildren(...list.map((item) => {
-    const b = h('button', { class: 'card', type: 'button', 'aria-label': item.name }, posterEl(item, 'w342'));
+    const b = h('button', { class: 'card', type: 'button', 'aria-label': item.name }, posterEl(item));
     b.addEventListener('click', () => openDetail(item));
     return b;
   }));
@@ -132,14 +133,15 @@ function renderGrid() {
 
 function seasonCount(item) {
   if (item.category !== 'Series') return null;
-  return (item.tmdb && item.tmdb.numberOfSeasons) || item.seasons || null;
+  return (item.meta && item.meta.numberOfSeasons) || item.seasons || null;
 }
 
 function openDetail(item) {
-  const t = item.tmdb || {};
+  const t = item.meta || {};
   const hero = h('div', { class: 'hero' });
-  if (t.backdrop) {
-    const img = h('img', { src: IMG + 'w1280' + t.backdrop, alt: '' });
+  const bg = t.backdrop || t.poster;
+  if (bg) {
+    const img = h('img', { class: t.backdrop ? '' : 'blur', src: bg, alt: '', referrerpolicy: 'no-referrer' });
     img.addEventListener('error', () => img.remove());
     hero.append(img);
   } else hero.append(placeholder(''));
@@ -153,7 +155,7 @@ function openDetail(item) {
   const seasons = (t.seasonList || []).map((s) =>
     h('div', { class: 'season' },
       h('span', { text: `Season ${s.number}` }),
-      h('span', { text: [`${s.episodes} episodes`, s.year].filter(Boolean).join(' · ') })));
+      h('span', { text: [s.episodes ? `${s.episodes} episodes` : null, s.year].filter(Boolean).join(' · ') })));
 
   const href = t.imdb ? `https://www.imdb.com/title/${t.imdb}/` : item.url;
   const link = href ? h('a', { class: 'btn', href, target: '_blank', rel: 'noopener', text: t.imdb ? 'Open on IMDb' : 'Open link' }) : null;
@@ -164,7 +166,7 @@ function openDetail(item) {
   $('detail').replaceChildren(h('div', { class: 'panel' },
     hero, close,
     h('div', { class: 'body' },
-      h('div', { class: 'pos' }, posterEl(item, 'w500')),
+      h('div', { class: 'pos' }, posterEl(item)),
       h('div', { class: 'info' },
         title,
         meta ? h('p', { class: 'meta', text: meta }) : null,
