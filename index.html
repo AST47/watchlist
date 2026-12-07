@@ -24,33 +24,46 @@ h1{margin:0;font-size:40px;font-weight:700}
 .poster,.ph{display:block;width:100%;aspect-ratio:2/3;border-radius:6px;object-fit:cover}
 .ph{padding:12px;display:flex;align-items:flex-end;text-align:left;color:#fff;font-weight:600;font-size:15px;line-height:1.25}
 .msg{margin-top:48px;color:var(--muted);font-size:16px}
-dialog{padding:0;border:0;background:transparent;color:var(--ink);width:min(960px,calc(100% - 32px));max-width:none;max-height:none;overflow:visible}
+
+/* detail card */
+dialog{padding:0;border:0;background:transparent;color:var(--ink);max-width:none;max-height:none;overflow:visible}
+#detail{width:min(940px,calc(100% - 32px))}
 dialog::backdrop{background:rgba(8,9,12,.8)}
-.panel{position:relative;background:var(--panel);border-radius:14px;overflow:hidden;max-height:calc(100vh - 32px);overflow-y:auto}
-.hero{position:relative;height:220px;background:#222}
-.hero img,.hero .ph{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border-radius:0}
-.hero img.blur{filter:blur(28px) brightness(.55);transform:scale(1.4)}
-.hero{overflow:hidden}
-.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,rgba(24,27,33,0) 40%,var(--panel))}
+.panel{position:relative;display:flex;background:var(--panel);border-radius:14px;overflow:hidden;max-height:calc(100vh - 32px)}
+.pos{width:340px;flex:none;position:relative;background:#222}
+.pos .zoom{display:block;width:100%;height:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.pos img,.pos .ph{display:block;width:100%;height:100%;min-height:510px;aspect-ratio:auto;object-fit:cover;object-position:center top;border-radius:0}
+.pos .ph{font-size:24px;padding:24px}
+.hint{position:absolute;left:12px;bottom:12px;padding:6px 12px;border-radius:16px;background:rgba(15,17,21,.75);color:var(--ink);font-size:13px;font-weight:600;pointer-events:none}
+.info{flex:1;min-width:0;padding:40px;overflow-y:auto}
 .close{position:absolute;top:16px;right:16px;z-index:2;min-height:44px;padding:0 18px;border-radius:22px;background:rgba(15,17,21,.7);color:var(--ink);border:1px solid #4a4d55;font:600 15px inherit;font-family:inherit;cursor:pointer}
-.body{display:flex;gap:36px;padding:0 40px 40px}
-.pos{position:relative;z-index:1;width:230px;flex:none;margin-top:-110px}
-.pos .poster,.pos .ph{box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:22px;padding:20px}
-.info{flex:1;min-width:0;margin-top:8px}
-.title{margin:0;font-size:52px;line-height:1.05;font-weight:700;overflow-wrap:anywhere}
-.logo{display:block;max-width:100%;max-height:96px;margin-bottom:6px}
+.title{margin:0;padding-right:72px;font-size:48px;line-height:1.05;font-weight:700;overflow-wrap:anywhere}
 .meta{margin:10px 0 0;color:var(--soft);font-size:17px}
-.chips{margin:18px 0 0;display:flex;gap:8px;flex-wrap:wrap}
+.chips{margin:18px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .chip{padding:6px 14px;border:1px solid #4a4d55;border-radius:16px;font-size:14px;font-weight:600}
+.chip.tag{border-color:var(--accent);color:var(--accent)}
+.lbl{color:var(--muted);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin-right:4px}
 .seasons{margin-top:24px;border-top:1px solid var(--line)}
 .season{display:flex;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--line);font-size:16px}
 .season span:last-child{color:var(--soft)}
 .btn{display:inline-flex;align-items:center;margin-top:28px;min-height:48px;padding:0 24px;border-radius:24px;background:var(--accent);color:#0F1115;font-weight:600;font-size:16px;text-decoration:none}
-@media (max-width:640px){
- .body{flex-direction:column;gap:16px;padding:0 20px 24px}
- .pos{width:150px;margin-top:-80px}
- .title{font-size:36px}
- .hero{height:160px}
+
+/* image viewer */
+#lightbox{width:100vw;height:100vh;background:#08090c}
+#lightbox::backdrop{background:#08090c}
+.lb-stage{position:absolute;inset:0;overflow:auto;display:flex}
+.lb-stage img{margin:auto;display:block;max-width:100%;max-height:100%;cursor:zoom-in;user-select:none;-webkit-user-drag:none}
+.lb-stage img.zoomed{max-width:none;max-height:none;cursor:grab}
+.lb-bar{position:fixed;top:16px;right:16px;z-index:2;display:flex;gap:8px}
+.lb-bar button{min-width:44px;min-height:44px;padding:0 14px;border-radius:22px;background:rgba(15,17,21,.85);color:var(--ink);border:1px solid #4a4d55;font:600 16px inherit;font-family:inherit;cursor:pointer}
+
+@media (max-width:720px){
+ #detail{width:calc(100% - 16px)}
+ .panel{flex-direction:column;overflow-y:auto}
+ .pos{width:100%}
+ .pos img,.pos .ph{min-height:0;aspect-ratio:2/3;max-height:62vh}
+ .info{padding:20px 20px 28px;overflow:visible}
+ .title{font-size:34px}
  .grid{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px}
 }
 </style>
@@ -64,6 +77,7 @@ dialog::backdrop{background:rgba(8,9,12,.8)}
 <p class="msg" id="msg" hidden></p>
 </main>
 <dialog id="detail" aria-label="Title details"></dialog>
+<dialog id="lightbox" aria-label="Poster viewer"></dialog>
 <script>
 const BASE_TABS = ['All', 'Movies', 'Series', 'Ended'];
 const state = { items: [], tab: 'All' };
@@ -93,13 +107,24 @@ function placeholder(name) {
   return el;
 }
 
-function posterEl(item) {
-  const url = item.meta && item.meta.poster;
-  if (!url) return placeholder(item.name);
-  const img = h('img', { class: 'poster', src: url, alt: item.name, loading: 'lazy', referrerpolicy: 'no-referrer' });
-  img.addEventListener('error', () => img.replaceWith(placeholder(item.name)));
+// Image that tries each URL in order, then falls back to a placeholder.
+function imgFrom(urls, cls, item) {
+  const list = urls.filter(Boolean);
+  if (!list.length) return placeholder(item.name);
+  let i = 0;
+  const img = h('img', { class: cls, src: list[0], alt: item.name, loading: 'lazy', referrerpolicy: 'no-referrer' });
+  img.addEventListener('error', () => {
+    i += 1;
+    if (i < list.length) img.src = list[i];
+    else img.replaceWith(placeholder(item.name));
+  });
   return img;
 }
+
+const posterUrls = (item, large) => {
+  const m = item.meta || {};
+  return large ? [m.posterLarge, m.poster] : [m.poster];
+};
 
 function matches(item) {
   switch (state.tab) {
@@ -113,8 +138,7 @@ function matches(item) {
 
 function renderTabs() {
   const tags = [...new Set(state.items.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b));
-  const nav = $('tabs');
-  nav.replaceChildren(...[...BASE_TABS, ...tags].map((t) => {
+  $('tabs').replaceChildren(...[...BASE_TABS, ...tags].map((t) => {
     const b = h('button', { class: 'tab', type: 'button', 'aria-pressed': String(t === state.tab), text: t });
     b.addEventListener('click', () => { state.tab = t; renderTabs(); renderGrid(); });
     return b;
@@ -125,7 +149,7 @@ function renderGrid() {
   const list = state.items.filter(matches);
   $('count').textContent = `${list.length} ${list.length === 1 ? 'title' : 'titles'}`;
   $('grid').replaceChildren(...list.map((item) => {
-    const b = h('button', { class: 'card', type: 'button', 'aria-label': item.name }, posterEl(item));
+    const b = h('button', { class: 'card', type: 'button', 'aria-label': item.name }, imgFrom(posterUrls(item, false), 'poster', item));
     b.addEventListener('click', () => openDetail(item));
     return b;
   }));
@@ -136,22 +160,15 @@ function seasonCount(item) {
   return (item.meta && item.meta.numberOfSeasons) || item.seasons || null;
 }
 
+/* ---------- detail card ---------- */
 function openDetail(item) {
   const t = item.meta || {};
-  const hero = h('div', { class: 'hero' });
-  const bg = t.backdrop || t.poster;
-  if (bg) {
-    const img = h('img', { class: t.backdrop ? '' : 'blur', src: bg, alt: '', referrerpolicy: 'no-referrer' });
-    img.addEventListener('error', () => img.remove());
-    hero.append(img);
-  } else hero.append(placeholder(''));
-
   const n = seasonCount(item);
   const meta = [item.year, item.language, n ? `${n} ${n === 1 ? 'season' : 'seasons'}` : null].filter(Boolean).join(' · ');
-  const chips = [item.category === 'Movies' ? 'Movie' : item.category, ...item.tags, item.ended ? 'Ended' : null, item.animation ? 'Animation' : null]
+  const status = [item.category === 'Movies' ? 'Movie' : item.category, item.ended ? 'Ended' : null, item.animation ? 'Animation' : null]
     .filter(Boolean).map((c) => h('span', { class: 'chip', text: c }));
+  const tags = item.tags.map((c) => h('span', { class: 'chip tag', text: c }));
 
-  const title = h('h2', { class: 'title', text: item.name });
   const seasons = (t.seasonList || []).map((s) =>
     h('div', { class: 'season' },
       h('span', { text: `Season ${s.number}` }),
@@ -160,25 +177,97 @@ function openDetail(item) {
   const href = t.imdb ? `https://www.imdb.com/title/${t.imdb}/` : item.url;
   const link = href ? h('a', { class: 'btn', href, target: '_blank', rel: 'noopener', text: t.imdb ? 'Open on IMDb' : 'Open link' }) : null;
 
+  const pos = h('div', { class: 'pos' });
+  const big = posterUrls(item, true).filter(Boolean);
+  if (big.length) {
+    const zoom = h('button', { class: 'zoom', type: 'button', 'aria-label': 'View poster full size' }, imgFrom(big, '', item));
+    zoom.addEventListener('click', () => openViewer(item));
+    pos.append(zoom, h('span', { class: 'hint', text: 'Click to enlarge' }));
+  } else pos.append(placeholder(item.name));
+
   const close = h('button', { class: 'close', type: 'button', text: 'Close' });
   close.addEventListener('click', () => $('detail').close());
 
   $('detail').replaceChildren(h('div', { class: 'panel' },
-    hero, close,
-    h('div', { class: 'body' },
-      h('div', { class: 'pos' }, posterEl(item)),
-      h('div', { class: 'info' },
-        title,
-        meta ? h('p', { class: 'meta', text: meta }) : null,
-        chips.length ? h('div', { class: 'chips' }, chips) : null,
-        seasons.length ? h('div', { class: 'seasons' }, seasons) : null,
-        link))));
+    pos, close,
+    h('div', { class: 'info' },
+      h('h2', { class: 'title', text: item.name }),
+      meta ? h('p', { class: 'meta', text: meta }) : null,
+      status.length ? h('div', { class: 'chips' }, status) : null,
+      tags.length ? h('div', { class: 'chips' }, h('span', { class: 'lbl', text: 'Tags' }), tags) : null,
+      seasons.length ? h('div', { class: 'seasons' }, seasons) : null,
+      link)));
   $('detail').showModal();
   document.body.classList.add('locked');
 }
 
 $('detail').addEventListener('click', (e) => { if (e.target === $('detail')) $('detail').close(); });
 $('detail').addEventListener('close', () => document.body.classList.remove('locked'));
+
+/* ---------- image viewer ---------- */
+const STEPS = [1, 1.5, 2, 3, 4];
+let zoom = 1, viewerImg = null, stage = null, drag = null, moved = false;
+
+function applyZoom() {
+  if (!viewerImg) return;
+  viewerImg.classList.toggle('zoomed', zoom > 1);
+  viewerImg.style.height = zoom > 1 ? `${stage.clientHeight * zoom}px` : '';
+  stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+  stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+}
+
+function step(dir) {
+  const i = STEPS.indexOf(zoom);
+  zoom = STEPS[Math.max(0, Math.min(STEPS.length - 1, i + dir))];
+  applyZoom();
+}
+
+function openViewer(item) {
+  const urls = posterUrls(item, true).filter(Boolean);
+  if (!urls.length) return;
+  zoom = 1;
+  let i = 0;
+  viewerImg = h('img', { src: urls[0], alt: item.name, referrerpolicy: 'no-referrer', draggable: 'false' });
+  viewerImg.addEventListener('error', () => { i += 1; if (i < urls.length) viewerImg.src = urls[i]; });
+  viewerImg.addEventListener('click', () => {
+    if (moved) { moved = false; return; }
+    zoom = zoom === 1 ? 2 : 1;
+    applyZoom();
+  });
+  stage = h('div', { class: 'lb-stage' }, viewerImg);
+  const mk = (label, aria, fn) => { const b = h('button', { type: 'button', 'aria-label': aria, text: label }); b.addEventListener('click', fn); return b; };
+  const bar = h('div', { class: 'lb-bar' },
+    mk('\u2212', 'Zoom out', () => step(-1)),
+    mk('+', 'Zoom in', () => step(1)),
+    mk('Close', 'Close viewer', () => $('lightbox').close()));
+  $('lightbox').replaceChildren(stage, bar);
+  $('lightbox').showModal();
+
+  stage.addEventListener('mousedown', (e) => {
+    if (zoom === 1) return;
+    drag = { x: e.clientX, y: e.clientY, l: stage.scrollLeft, t: stage.scrollTop };
+    moved = false;
+    e.preventDefault();
+  });
+  stage.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    step(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+}
+
+window.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+  stage.scrollLeft = drag.l - dx;
+  stage.scrollTop = drag.t - dy;
+});
+window.addEventListener('mouseup', () => { drag = null; });
+$('lightbox').addEventListener('keydown', (e) => {
+  if (e.key === '+' || e.key === '=') step(1);
+  if (e.key === '-') step(-1);
+});
 
 fetch('data.json', { cache: 'no-cache' })
   .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
