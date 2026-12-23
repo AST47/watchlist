@@ -23,6 +23,9 @@ h1{margin:0;font-size:40px;font-weight:700}
 .card:hover .poster,.card:hover .ph{filter:brightness(1.12)}
 .poster,.ph{display:block;width:100%;aspect-ratio:2/3;border-radius:6px;object-fit:cover}
 .ph{padding:12px;display:flex;align-items:flex-end;text-align:left;color:#fff;font-weight:600;font-size:15px;line-height:1.25}
+.stamp{margin:6px 0 0;color:var(--muted);font-size:14px}
+.stamp a{color:var(--accent);text-decoration:none;font-weight:600}
+.stamp a:hover{text-decoration:underline}
 .msg{margin-top:48px;color:var(--muted);font-size:16px}
 
 /* detail card */
@@ -72,6 +75,7 @@ dialog::backdrop{background:rgba(8,9,12,.8)}
 <main class="wrap">
 <h1>Watch List</h1>
 <p class="count" id="count"></p>
+<p class="stamp"><span id="updated"></span><a id="refresh" href="https://github.com/AST47/watchlist/actions/workflows/sync.yml" target="_blank" rel="noopener">Refresh</a></p>
 <nav class="tabs" id="tabs" aria-label="Filters"></nav>
 <div class="grid" id="grid"></div>
 <p class="msg" id="msg" hidden></p>
@@ -269,9 +273,23 @@ $('lightbox').addEventListener('keydown', (e) => {
   if (e.key === '-') step(-1);
 });
 
+function showStamp(iso) {
+  const el = $('updated');
+  if (!iso) return;
+  const t = new Date(iso);
+  const paint = () => {
+    const m = Math.max(0, Math.round((Date.now() - t.getTime()) / 60000));
+    const ago = m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+    el.textContent = `Updated ${ago} · `;
+  };
+  el.title = t.toLocaleString();
+  paint();
+  setInterval(paint, 60000);
+}
+
 fetch('data.json', { cache: 'no-cache' })
   .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
-  .then((data) => { state.items = data.items; renderTabs(); renderGrid(); })
+  .then((data) => { state.items = data.items; showStamp(data.generatedAt); renderTabs(); renderGrid(); })
   .catch(() => { const m = $('msg'); m.hidden = false; m.textContent = 'Could not load data.json. Run the "Sync and deploy" workflow once.'; });
 </script>
 </body>

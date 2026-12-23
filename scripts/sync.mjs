@@ -1,183 +1,205 @@
-// Reads the Notion "Watch List" database and enriches each title:
-//   series  -> TVmaze (no key needed), falling back to OMDb
-//   movies  -> OMDb (free key, env OMDB_API_KEY)
-// Writes data.json.   Usage: node scripts/sync.mjs [output-path]
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+// Reads the published Google Sheet (CSV), identifies every title from its IMDb id and writes data.json.
+//   series -> TVmaze (no key), movies / fallback -> OMDb (OMDB_API_KEY)
+// Already-known titles come from the previous data.json (the live site) so nothing is fetched twice.
+// Usage: node scripts/sync.mjs [output-path]
+import { readFile, writeFile, mkdir, appendFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-const NOTION_TOKEN = process.env.NOTION_TOKEN;
+const SHEET_URL = process.env.SHEET_CSV_URL || 'https://ast-watchlist-data.metrickingfisher256.chatgpt.site/watchlist.csv';
+const PREV_URL = process.env.PREV_DATA_URL || 'https://apps.ahmadsalehtuffaha.com/watchlist/data.json';
 const OMDB_KEY = process.env.OMDB_API_KEY;
-const DB_ID = process.env.NOTION_DATABASE_ID || '883d4f76927f40b7ba3f18cf43c52d50';
 const OUT = process.argv[2] || 'data.json';
+const FORCE = process.env.FORCE === 'true' || process.env.FORCE === '1';
+const REFRESH_AFTER_H = 20; // series still airing are re-checked about once a day
+const RETRY_MISS_AFTER_H = 6; // titles nobody could identify are retried every 6 hours
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hoursSince = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 36e5 : Infinity);
 
-if (!NOTION_TOKEN) {
-  console.error('NOTION_TOKEN is missing.');
-  process.exit(1);
+if (!OMDB_KEY) console.warn('OMDB_API_KEY is missing: movies will not be identified.');
+
+// ---------- sheet ----------
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  text = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (c === '"') q = false;
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some((x) => x.trim())) rows.push(row);
+      row = [];
+    } else cell += c;
+  }
+  row.push(cell);
+  if (row.some((x) => x.trim())) rows.push(row);
+  return rows;
 }
-if (!OMDB_KEY) console.warn('OMDB_API_KEY is missing: movies will have no poster.');
 
-async function notionPages() {
-  const out = [];
-  let cursor;
-  do {
-    const res = await fetch(`https://api.notion.com/v1/databases/${DB_ID}/query`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${NOTION_TOKEN}`,
-        'Notion-Version': '2022-06-28',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ page_size: 100, start_cursor: cursor }),
+async function sheetRows() {
+  const res = await fetch(SHEET_URL, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Sheet ${res.status}`);
+  const [head, ...body] = parseCsv(await res.text());
+  const col = (name) => head.findIndex((h) => h.trim().toLowerCase() === name);
+  const iUrl = col('imdb'), iEnt = col('enthusiasm'), iTags = col('tags');
+  if (iUrl < 0) throw new Error('Sheet has no "IMDb" column');
+  const byId = new Map();
+  for (const r of body) {
+    const link = (r[iUrl] || '').trim();
+    const id = link.match(/tt\d{5,}/)?.[0];
+    if (!id) { if (link) console.warn(`Skipped (no IMDb id): ${link}`); continue; }
+    const n = Number(r[iEnt]);
+    byId.set(id, {
+      id,
+      url: `https://www.imdb.com/title/${id}/`,
+      enthusiasm: Number.isFinite(n) && r[iEnt]?.trim() !== '' ? n : null,
+      tags: (r[iTags] || '').split(/[,;]/).map((t) => t.trim()).filter(Boolean),
     });
-    if (!res.ok) throw new Error(`Notion ${res.status}: ${await res.text()}`);
-    const json = await res.json();
-    out.push(...json.results);
-    cursor = json.has_more ? json.next_cursor : undefined;
-  } while (cursor);
-  return out;
+  }
+  return [...byId.values()];
 }
 
-function toItem(page) {
-  const p = page.properties;
-  const name = (p.Name?.title || []).map((t) => t.plain_text).join('').trim();
-  return {
-    id: page.id,
-    name,
-    category: p.Category?.select?.name || null,
-    year: p.Year?.number ?? null,
-    language: p.Language?.select?.name || null,
-    tags: (p.Tags?.multi_select || []).map((t) => t.name),
-    ended: !!p.Ended?.checkbox,
-    animation: !!p.Animation?.checkbox,
-    enthusiasm: p.Enthusiasm?.number ?? null,
-    seasons: p.Seasons?.number ?? null,
-    url: p.URL?.url || null,
-  };
+// ---------- previous data (cache) ----------
+async function previous() {
+  try {
+    const res = await fetch(PREV_URL, { cache: 'no-store' });
+    if (!res.ok) return { items: [], map: new Map() };
+    const data = await res.json();
+    const map = new Map();
+    for (const it of data.items || []) {
+      const id = it.imdbId || it.meta?.imdb || it.url?.match(/tt\d{5,}/)?.[0];
+      if (id) map.set(id, it);
+    }
+    return { data, items: data.items || [], map, generatedAt: data.generatedAt };
+  } catch {
+    return { items: [], map: new Map() };
+  }
 }
 
-// GET json; null on 404; retries on 429. Error messages never include the query string (keys).
+// ---------- lookups ----------
 async function getJson(url, tries = 3) {
   for (let i = 0; i < tries; i++) {
     const res = await fetch(url);
-    if (res.status === 429) {
-      await sleep(1500);
-      continue;
-    }
+    if (res.status === 429) { await sleep(1500); continue; }
     if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`${res.status} ${url.split('?')[0]}`);
+    if (!res.ok) throw new Error(`${res.status} ${url.split('?')[0]}`); // never print the key
     return res.json();
   }
   throw new Error(`rate limited ${url.split('?')[0]}`);
 }
-
-// Amazon poster URLs carry resize modifiers; dropping them gives the full-size image.
 const fullSize = (u) => (u && u.includes('media-amazon.com') ? u.replace(/\._V1_.*\.(jpg|png)$/i, '._V1_.$1') : u);
-
-const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const yearOf = (d) => (d ? Number(String(d).slice(0, 4)) : null);
+const clean = (s) => String(s || '').replace(/<[^>]*>/g, '').trim();
 
-async function viaTvmaze(item, ov) {
+async function viaTvmaze(id, ov) {
   const tvm = (p) => getJson(`https://api.tvmaze.com${p}`);
-  let id = ov.tvmaze;
-  if (!id && ov.imdb) id = (await tvm(`/lookup/shows?imdb=${ov.imdb}`))?.id;
-  if (!id) {
-    const list = (await tvm(`/search/shows?q=${encodeURIComponent(item.name)}`)) || [];
-    const sameName = list.filter((r) => norm(r.show.name) === norm(item.name));
-    const pool = sameName.length ? sameName : list;
-    const byYear = item.year
-      ? pool.find((r) => yearOf(r.show.premiered) && Math.abs(yearOf(r.show.premiered) - item.year) <= 1)
-      : null;
-    // Without a name or year match we'd rather have no poster than a wrong one.
-    if (!byYear && !sameName.length) return null;
-    id = (byYear || pool[0]).show.id;
-  }
-  const show = await tvm(`/shows/${id}?embed=seasons`);
+  const found = ov.tvmaze ? { id: ov.tvmaze } : await tvm(`/lookup/shows?imdb=${id}`);
+  if (!found) return null;
+  const show = await tvm(`/shows/${found.id}?embed=seasons`);
   if (!show) return null;
   const rawSeasons = [...(show._embedded?.seasons || [])].sort((a, b) => a.number - b.number);
   let poster = show.image?.original || show.image?.medium || null;
-  if (ov.posterSeason) {
-    // Anthology shows: use a specific season's poster ("latest" or a season number).
+  if (ov.posterSeason) { // anthology shows: a specific season's poster ("latest" or a number)
     const withImg = rawSeasons.filter((x) => x.image?.original || x.image?.medium);
-    const pick = ov.posterSeason === 'latest'
-      ? withImg[withImg.length - 1]
-      : withImg.find((x) => x.number === Number(ov.posterSeason));
+    const pick = ov.posterSeason === 'latest' ? withImg[withImg.length - 1] : withImg.find((x) => x.number === Number(ov.posterSeason));
     if (pick) poster = pick.image.original || pick.image.medium;
   }
-  const seasonList = rawSeasons.map((s) => ({
-    number: s.number,
-    episodes: s.episodeOrder ?? null,
-    year: yearOf(s.premiereDate),
-  }));
+  const seasonList = rawSeasons.map((s) => ({ number: s.number, episodes: s.episodeOrder ?? null, year: yearOf(s.premiereDate) }));
   return {
-    source: 'tvmaze',
-    id: show.id,
-    poster,
-    posterLarge: poster,
-    backdrop: null,
-    imdb: show.externals?.imdb || null,
-    numberOfSeasons: seasonList.length || null,
-    seasonList,
+    name: clean(show.name), category: 'Series', year: yearOf(show.premiered),
+    language: show.language || null, ended: show.status === 'Ended',
+    animation: (show.genres || []).includes('Animation'),
+    meta: { source: 'tvmaze', id: show.id, poster, posterLarge: poster, backdrop: null, imdb: id, numberOfSeasons: seasonList.length || null, seasonList },
   };
 }
 
-async function viaOmdb(item, ov) {
-  if (!OMDB_KEY) return null;
-  const type = item.category === 'Movies' ? 'movie' : 'series';
-  const q = (extra) => getJson(`https://www.omdbapi.com/?${new URLSearchParams({ apikey: OMDB_KEY, ...extra })}`);
-  let d = ov.imdb
-    ? await q({ i: ov.imdb })
-    : await q({ t: item.name, type, ...(item.year ? { y: String(item.year) } : {}) });
-  if ((!d || d.Response === 'False') && !ov.imdb && item.year) d = await q({ t: item.name, type });
-  if (!d || d.Response === 'False') return null;
+async function viaOmdb(id) {
+  if (!OMDB_KEY) return undefined; // cannot tell: not a "miss", try again later
+  const d = await getJson(`https://www.omdbapi.com/?${new URLSearchParams({ apikey: OMDB_KEY, i: id })}`);
+  if (!d) return null;
+  if (d.Response === 'False') {
+    if (/limit/i.test(d.Error || '')) throw new Error('OMDb daily limit reached');
+    return null;
+  }
+  const isSeries = d.Type === 'series';
   const total = Number(d.totalSeasons);
+  const poster = d.Poster && d.Poster !== 'N/A' ? d.Poster : null;
   return {
-    source: 'omdb',
-    id: d.imdbID,
-    poster: d.Poster && d.Poster !== 'N/A' ? d.Poster : null,
-    posterLarge: d.Poster && d.Poster !== 'N/A' ? fullSize(d.Poster) : null,
-    backdrop: null,
-    imdb: d.imdbID,
-    numberOfSeasons: type === 'series' && total > 0 ? total : null,
-    seasonList: [],
+    name: clean(d.Title), category: isSeries ? 'Series' : 'Movies', year: yearOf(d.Year),
+    language: d.Language && d.Language !== 'N/A' ? d.Language.split(',')[0].trim() : null,
+    ended: isSeries ? /\d{4}\s*[–-]\s*\d{4}/.test(d.Year || '') : false,
+    animation: /animation/i.test(d.Genre || ''),
+    meta: { source: 'omdb', id: d.imdbID, poster, posterLarge: fullSize(poster), backdrop: null, imdb: d.imdbID, numberOfSeasons: isSeries && total > 0 ? total : null, seasonList: [] },
   };
 }
 
-async function enrich(item, overrides) {
-  const ov = { ...(overrides[item.name] || {}) };
-  // The IMDb link saved in Notion is the most reliable way to identify a title.
-  ov.imdb ||= item.url?.match(/imdb\.com\/title\/(tt\d+)/)?.[1];
-  if (item.category === 'Movies') return viaOmdb(item, ov);
-  return (await viaTvmaze(item, ov)) || (await viaOmdb(item, ov));
+async function identify(id, ov) {
+  const tv = await viaTvmaze(id, ov);
+  if (tv) return tv;
+  return viaOmdb(id);
 }
 
+// ---------- main ----------
 async function main() {
   let overrides = {};
-  try {
-    overrides = JSON.parse(await readFile('overrides.json', 'utf8'));
-  } catch {}
+  try { overrides = JSON.parse(await readFile('overrides.json', 'utf8')); } catch {}
 
-  const items = (await notionPages()).map(toItem).filter((i) => i.name);
-  console.log(`Notion: ${items.length} titles`);
+  const rows = await sheetRows();
+  if (!rows.length) throw new Error('Sheet is empty: refusing to publish an empty list');
+  console.log(`Sheet: ${rows.length} titles`);
+  const prev = await previous();
 
-  for (const item of items) {
-    try {
-      item.meta = await enrich(item, overrides);
-      if (!item.meta) console.warn(`No match: ${item.name}`);
-    } catch (e) {
-      console.warn(`Lookup failed for ${item.name}: ${e.message}`);
-      item.meta = null;
+  const items = [];
+  let fetched = 0;
+  for (const row of rows) {
+    const old = prev.map.get(row.id);
+    const ov = { ...(overrides[row.id] || {}), ...(overrides[old?.name] || {}) };
+    const ovKey = JSON.stringify(ov);
+    const fetchedAt = old?.fetchedAt || prev.generatedAt || null;
+
+    let need = !old;
+    if (old && !old.meta && hoursSince(fetchedAt) > RETRY_MISS_AFTER_H) need = true;
+    if (old && old.category === 'Series' && !old.ended && hoursSince(fetchedAt) > REFRESH_AFTER_H) need = true;
+    if (old && (old.ovKey ?? '{}') !== ovKey) need = true;
+
+    let base = old ? { ...old } : null;
+    if (need) {
+      try {
+        const found = await identify(row.id, ov);
+        fetched++;
+        if (found) base = { ...found, fetchedAt: new Date().toISOString() };
+        else if (found === null) base = { ...(old || {}), name: old?.name || row.id, category: old?.category || 'Series', meta: old?.meta || null, fetchedAt: new Date().toISOString() };
+        if (found === null) console.warn(`No match: ${row.id}`);
+        await sleep(600); // TVmaze allows ~20 calls / 10 s
+      } catch (e) {
+        console.warn(`Lookup failed for ${row.id}: ${e.message}`); // keep old data, retry next run
+      }
     }
-    if (item.category !== 'Movies') await sleep(1000); // TVmaze allows ~20 calls / 10 s
+    if (!base) { console.warn(`Not added yet: ${row.id}`); continue; }
+    items.push({
+      id: row.id, imdbId: row.id,
+      name: clean(base.name) || row.id,
+      category: base.category || null, year: base.year ?? null, language: base.language || null,
+      tags: row.tags, ended: !!base.ended, animation: !!base.animation,
+      enthusiasm: row.enthusiasm, seasons: null, url: row.url,
+      meta: base.meta || null, fetchedAt: base.fetchedAt || fetchedAt, ovKey,
+    });
   }
 
   items.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+  const same = JSON.stringify(items) === JSON.stringify(prev.items);
+  const changed = FORCE || !same;
+  console.log(`Fetched ${fetched} lookups. ${changed ? 'Changed: will deploy.' : 'No change: nothing to deploy.'}`);
+
   await mkdir(dirname(OUT), { recursive: true });
-  await writeFile(OUT, JSON.stringify({ generatedAt: new Date().toISOString(), items }, null, 1));
-  console.log(`Wrote ${OUT}`);
+  await writeFile(OUT, JSON.stringify({ generatedAt: changed || !prev.generatedAt ? new Date().toISOString() : prev.generatedAt, items }, null, 1));
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\n`);
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+main().catch((e) => { console.error(e); process.exit(1); });
