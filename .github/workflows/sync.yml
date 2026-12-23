@@ -2,7 +2,7 @@ name: Sync and deploy
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -28,16 +28,20 @@ jobs:
         with:
           node-version: 20
       - name: Build site
+        id: sync
         run: |
           mkdir -p dist
           cp index.html dist/
           node scripts/sync.mjs dist/data.json
         env:
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+          FORCE: ${{ github.event_name != 'schedule' }}
+      - if: steps.sync.outputs.changed == 'true'
+        uses: actions/configure-pages@v5
+      - if: steps.sync.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: dist
-      - id: deployment
+      - if: steps.sync.outputs.changed == 'true'
+        id: deployment
         uses: actions/deploy-pages@v4
